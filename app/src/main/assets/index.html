@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roohu Builder</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#f3f4fb;--card:#fff;--ink:#1b1b3a;--soft:#5d5f82;--line:#d9dbee;--brand:#4b3df5;--tint:#eceaff;--ok:#0a8a5c;--bad:#c62d42}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#12122a;--card:#1d1d3d;--ink:#f0f0ff;--soft:#a9abd0;--line:#34355f;--brand:#7568ff;--tint:#27264f;--ok:#3ecf95;--bad:#ff7a8a}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:520px;padding:24px 18px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{margin:0;font-size:2rem;letter-spacing:-.02em}
+p{margin:4px 0 18px;color:var(--soft)}
+.drop{display:block;text-align:center;padding:34px 16px;border:2px dashed var(--brand);border-radius:22px;background:var(--tint);font-weight:700;word-break:break-all}
+.drop small{display:block;font-weight:400;color:var(--soft)}
+#zip{position:absolute;width:1px;height:1px;opacity:0}
+button{width:100%;margin:14px 0;padding:16px;border:0;border-radius:14px;background:var(--brand);color:#fff;font:700 1.05rem system-ui}
+button:disabled{opacity:.55}
+details{margin-top:12px;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+summary{font-weight:700}
+label{display:block;margin-top:12px;font-size:.9rem;color:var(--soft)}
+input{width:100%;margin-top:4px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+ol{display:flex;gap:8px;margin:6px 0 10px;padding:0;list-style:none}
+li{flex:1;padding-top:8px;border-top:6px solid var(--line);border-radius:4px;font-size:.85rem;color:var(--soft)}
+li.on{border-color:var(--brand);color:var(--ink);font-weight:700}
+li.done{border-color:var(--ok)}
+#status{margin:0;color:var(--ink);word-break:break-word}
+#status.bad{color:var(--bad)}
+#result a{display:block;text-align:center;padding:16px;border-radius:14px;background:var(--ok);color:var(--card);font-weight:700;text-decoration:none}
+pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem}
+</style>
+</head>
+<body>
+<h1>Roohu Builder</h1>
+<p>Turn a project zip into an APK or .exe.</p>
+<label class="drop" for="zip"><span id="name">Choose your project zip</span><small>Android, .NET or C/C++</small></label>
+<input id="zip" type="file" accept=".zip">
+<button id="go">Build my app</button>
+<ol><li>Upload</li><li>Build and fix</li><li>Download</li></ol>
+<p id="status" role="status">Ready when you are.</p>
+<div id="result"></div>
+<details id="setup"><summary>Settings</summary>
+<label>GitHub token<input id="tok" type="password" autocomplete="off"></label>
+<label>Repository<input id="repo" value="roohukhan01-designer/" autocapitalize="none"></label>
+<label>Gemini API key<input id="key" type="password" autocomplete="off"></label>
+</details>
+<details><summary>Build log</summary><pre id="log"></pre></details>
+<script>
+const $=id=>document.getElementById(id);
+const stage=n=>document.querySelectorAll('li').forEach((l,i)=>l.className=i<n?'done':i===n?'on':'');
+const say=m=>{$('log').textContent+=m+'\\n';$('status').textContent=m;
+  if(/^Uploading/.test(m))stage(0);if(/^Build \\d/.test(m))stage(1);if(m==='Build worked.')stage(3)};
+for(const id of ['tok','repo','key']){try{$(id).value=localStorage.getItem(id)||$(id).value}catch{} 
+  $(id).onchange=()=>{try{localStorage.setItem(id,$(id).value.trim())}catch{}}}
+if(!$('tok').value||!$('key').value)$('setup').open=true;
+$('zip').onchange=()=>$('name').textContent=$('zip').files[0]?.name||'Choose your project zip';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let repo,branch,model;
+
+async function gh(path,method='GET',body,raw){
+  const r=await fetch(`https://api.github.com/repos/${repo}${path}`,{method,cache:'no-store',
+    headers:{Authorization:'Bearer '+$('tok').value.trim(),Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json'},
+    body:body&&JSON.stringify(body)});
+  if(!r.ok)throw new Error(`GitHub ${r.status}: ${(await r.text()).slice(0,200)}`);
+  return raw?r.text():r.json();
+}
+
+async function commit(files,parent){
+  const base=(await gh('/git/commits/'+parent)).tree.sha, tree=[];
+  for(const f of files){
+    const b=await gh('/git/blobs','POST',{content:f.content,encoding:f.encoding||'utf-8'});
+    tree.push({path:f.path,mode:'100644',type:'blob',sha:b.sha});
+  }
+  const t=await gh('/git/trees','POST',{base_tree:base,tree});
+  return (await gh('/git/commits','POST',{message:'Roohu Builder',tree:t.sha,parents:[parent]})).sha;
+}
+
+function workflow(files){
+  const p=files.map(f=>f.path), dir=x=>x.includes('/')?x.slice(0,x.lastIndexOf('/')):'.';
+  const gradle=p.filter(x=>/(^|\\/)settings\\.gradle(\\.kts)?$/.test(x)).sort((a,b)=>a.length-b.length)[0];
+  const cs=p.find(x=>x.endsWith('.csproj'));
+  const c=p.filter(x=>/\\.(c|cpp)$/.test(x));
+  let os,steps,out;
+  if(gradle){
+    const d=dir(gradle), wrap=p.includes(d==='.'?'gradlew':d+'/gradlew');
+    os='ubuntu-latest'; out=d+'/**/outputs/apk/**/*.apk';
+    steps=`      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+${wrap?'':`      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+`}      - shell: bash
+        run: |
+          set -o pipefail
+          cd "${d}"
+          ${wrap?'bash gradlew':'gradle'} assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build.log"`;
+  }else if(cs){
+    os='windows-latest'; out='out/*.exe';
+    steps=`      - shell: bash
+        run: |
+          set -o pipefail
+          dotnet publish "${cs}" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out 2>&1 | tee build.log`;
+  }else if(c.length){
+    os='windows-latest'; out='app.exe';
+    const cpp=c.some(x=>x.endsWith('.cpp'));
+    steps=`      - shell: bash
+        run: |
+          set -o pipefail
+          ${cpp?'g++':'gcc'} ${c.map(x=>`"${x}"`).join(' ')} -O2 -static -o app.exe 2>&1 | tee build.log`;
+  }else throw new Error('No Android (settings.gradle), .NET (.csproj) or C/C++ project found.');
+  return `name: roohu-build
+on:
+  push:
+    branches: ['roohu-build-**']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ${os}
+    steps:
+      - uses: actions/checkout@v4
+${steps}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: your-app
+          path: '${out}'
+          if-no-files-found: error
+      - if: failure()
+        shell: bash
+        run: |
+          touch build.log
+          tail -c 20000 build.log > tail.txt
+          mv tail.txt build.log
+          git config user.name roohu
+          git config user.email roohu@users.noreply.github.com
+          git add -f build.log
+          git commit -m "build log"
+          git push
+`;
+}
+
+async function askAI(files,log){
+  const key=$('key').value.trim();
+  if(!model){
+    const list=await (await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key='+key)).json();
+    const ok=(list.models||[]).map(m=>m.name).filter(n=>/gemini-[\\d.]+-flash(-lite)?$/.test(n)).sort().reverse();
+    if(!ok.length)throw new Error('No Gemini Flash model found. Check your API key.');
+    model=ok[0];
+  }
+  let size=0;
+  const src=files.filter(f=>f.text!==null&&(size+=f.text.length)<300000).map(f=>`=== ${f.path}\\n${f.text}`).join('\\n');
+  const prompt=`A build failed. Fix it with the smallest change. Do not remove features. Reply with JSON {"files":[{"path":"","content":"full new file content"}]}.\\nALL PATHS:\\n${files.map(f=>f.path).join('\\n')}\\nSOURCES:\\n${src}\\nBUILD LOG:\\n${log}`;
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/${model}:generateContent?key=${key}`,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:'application/json'}})});
+  if(!r.ok)throw new Error(`AI ${r.status}: ${(await r.text()).slice(0,200)}`);
+  const text=(await r.json()).candidates[0].content.parts.map(p=>p.text||'').join('');
+  return JSON.parse(text).files.filter(f=>!f.path.startsWith('.github')&&!f.path.includes('..'));
+}
+
+async function readZip(file){
+  const z=await JSZip.loadAsync(file);
+  let list=Object.values(z.files).filter(e=>!e.dir&&!/(^|\\/)(\\.git|\\.github|\\.gradle|node_modules|__MACOSX)\\/|local\\.properties$/.test(e.name));
+  const top=list[0]?.name.split('/')[0]+'/';
+  const cut=list.every(e=>e.name.startsWith(top))?top.length:0;
+  return Promise.all(list.map(async e=>{
+    const path=e.name.slice(cut), bin=/\\.(png|jpe?g|webp|gif|ico|jar|so|dll|ttf|otf|mp3|ogg|wav|mp4|keystore|jks|zip)$/i.test(path);
+    return {path,content:await e.async('base64'),encoding:'base64',text:bin?null:await e.async('string')};
+  }));
+}
+
+async function waitFor(sha){
+  for(let i=0;i<120;i++){
+    await sleep(15000);
+    const run=(await gh(`/actions/runs?head_sha=${sha}`)).workflow_runs[0];
+    if(run?.status==='completed')return run;
+    if(!run&&i>8)throw new Error('GitHub did not start the build. Turn on Actions in your repo settings.');
+  }
+  throw new Error('Build took over 30 minutes. Check the Actions tab.');
+}
+
+$('go').onclick=async()=>{
+  $('go').disabled=true; $('log').textContent=''; $('result').textContent=''; $('status').className=''; stage(0); say('Reading zip…');
+  try{
+    repo=$('repo').value.trim();
+    const file=$('zip').files[0];
+    if(!file)throw new Error('Choose a zip first.');
+    const files=await readZip(file);
+    const yml={path:'.github/workflows/roohu-build.yml',content:workflow(files)};
+    const main=(await gh('')).default_branch;
+    const head=(await gh('/git/ref/heads/'+main)).object.sha;
+    branch='roohu-build-'+Date.now();
+    say(`Uploading ${files.length} files…`);
+    let sha=await commit([...files,yml],head);
+    await gh('/git/refs','POST',{ref:'refs/heads/'+branch,sha});
+    for(let n=1;n<=5;n++){
+      say(`Build ${n} of 5 running…`);
+      const run=await waitFor(sha);
+      if(run.conclusion==='success'){
+        say('Build worked.');
+        $('result').innerHTML=`<a href="${run.html_url}" target="_blank">Open successful build</a>`;
+        return;
+      }
+      if(n===5)break;
+      say('Build failed. AI is reading the error…');
+      const log=await gh('/contents/build.log?ref='+branch,'GET',null,true);
+      const fixes=await askAI(files,log);
+      if(!fixes.length)throw new Error('AI found no fix.');
+      for(const f of fixes){
+        say('Fixing '+f.path);
+        const old=files.find(x=>x.path===f.path);
+        if(old)old.text=f.content; else files.push({path:f.path,text:f.content});
+      }
+      const parent=(await gh('/git/ref/heads/'+branch)).object.sha;
+      sha=await commit(fixes,parent);
+      await gh('/git/refs/heads/'+branch,'PATCH',{sha});
+    }
+    say('Stopped after 5 tries. Open the Actions tab to see the error.');
+  }catch(e){say(e.message);$('status').className='bad'}
+  finally{$('go').disabled=false}
+};
+</script>
+</body>
+</html>
