@@ -49,8 +49,8 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem}
 <script>
 const $=id=>document.getElementById(id);
 const stage=n=>document.querySelectorAll('li').forEach((l,i)=>l.className=i<n?'done':i===n?'on':'');
-const say=m=>{$('log').textContent+=m+'\\n';$('status').textContent=m;
-  if(/^Uploading/.test(m))stage(0);if(/^Build \\d/.test(m))stage(1);if(m==='Build worked.')stage(3)};
+const say=m=>{$('log').textContent+=m+'\n';$('status').textContent=m;
+  if(/^Uploading/.test(m))stage(0);if(/^Build \d/.test(m))stage(1);if(m==='Build worked.')stage(3)};
 for(const id of ['tok','repo','key']){try{$(id).value=localStorage.getItem(id)||$(id).value}catch{} 
   $(id).onchange=()=>{try{localStorage.setItem(id,$(id).value.trim())}catch{}}}
 if(!$('tok').value||!$('key').value)$('setup').open=true;
@@ -78,9 +78,9 @@ async function commit(files,parent){
 
 function workflow(files){
   const p=files.map(f=>f.path), dir=x=>x.includes('/')?x.slice(0,x.lastIndexOf('/')):'.';
-  const gradle=p.filter(x=>/(^|\\/)settings\\.gradle(\\.kts)?$/.test(x)).sort((a,b)=>a.length-b.length)[0];
+  const gradle=p.filter(x=>/(^|\/)settings\.gradle(\.kts)?$/.test(x)).sort((a,b)=>a.length-b.length)[0];
   const cs=p.find(x=>x.endsWith('.csproj'));
-  const c=p.filter(x=>/\\.(c|cpp)$/.test(x));
+  const c=p.filter(x=>/\.(c|cpp)$/.test(x));
   let os,steps,out;
   if(gradle){
     const d=dir(gradle), wrap=p.includes(d==='.'?'gradlew':d+'/gradlew');
@@ -143,13 +143,13 @@ async function askAI(files,log){
   const key=$('key').value.trim();
   if(!model){
     const list=await (await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key='+key)).json();
-    const ok=(list.models||[]).map(m=>m.name).filter(n=>/gemini-[\\d.]+-flash(-lite)?$/.test(n)).sort().reverse();
+    const ok=(list.models||[]).map(m=>m.name).filter(n=>/gemini-[\d.]+-flash(-lite)?$/.test(n)).sort().reverse();
     if(!ok.length)throw new Error('No Gemini Flash model found. Check your API key.');
     model=ok[0];
   }
   let size=0;
-  const src=files.filter(f=>f.text!==null&&(size+=f.text.length)<300000).map(f=>`=== ${f.path}\\n${f.text}`).join('\\n');
-  const prompt=`A build failed. Fix it with the smallest change. Do not remove features. Reply with JSON {"files":[{"path":"","content":"full new file content"}]}.\\nALL PATHS:\\n${files.map(f=>f.path).join('\\n')}\\nSOURCES:\\n${src}\\nBUILD LOG:\\n${log}`;
+  const src=files.filter(f=>f.text!==null&&(size+=f.text.length)<300000).map(f=>`=== ${f.path}\n${f.text}`).join('\n');
+  const prompt=`A build failed. Fix it with the smallest change. Do not remove features. Reply with JSON {"files":[{"path":"","content":"full new file content"}]}.\nALL PATHS:\n${files.map(f=>f.path).join('\n')}\nSOURCES:\n${src}\nBUILD LOG:\n${log}`;
   const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/${model}:generateContent?key=${key}`,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:'application/json'}})});
   if(!r.ok)throw new Error(`AI ${r.status}: ${(await r.text()).slice(0,200)}`);
@@ -159,11 +159,11 @@ async function askAI(files,log){
 
 async function readZip(file){
   const z=await JSZip.loadAsync(file);
-  let list=Object.values(z.files).filter(e=>!e.dir&&!/(^|\\/)(\\.git|\\.github|\\.gradle|node_modules|__MACOSX)\\/|local\\.properties$/.test(e.name));
+  let list=Object.values(z.files).filter(e=>!e.dir&&!/(^|\/)(\.git|\.github|\.gradle|node_modules|__MACOSX)\/|local\.properties$/.test(e.name));
   const top=list[0]?.name.split('/')[0]+'/';
   const cut=list.every(e=>e.name.startsWith(top))?top.length:0;
   return Promise.all(list.map(async e=>{
-    const path=e.name.slice(cut), bin=/\\.(png|jpe?g|webp|gif|ico|jar|so|dll|ttf|otf|mp3|ogg|wav|mp4|keystore|jks|zip)$/i.test(path);
+    const path=e.name.slice(cut), bin=/\.(png|jpe?g|webp|gif|ico|jar|so|dll|ttf|otf|mp3|ogg|wav|mp4|keystore|jks|zip)$/i.test(path);
     return {path,content:await e.async('base64'),encoding:'base64',text:bin?null:await e.async('string')};
   }));
 }
